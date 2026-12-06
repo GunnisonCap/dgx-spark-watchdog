@@ -78,5 +78,6 @@ not survive a reboot.
 EOF
 
 banner "Done. Smoke test:"
+echo "  $BIN_DIR/spark-doctor   # proves sudoers, endpoint, dry-run ladder, timers"
 echo "  $BIN_DIR/health-probe"
 echo "  $BIN_DIR/gpu-limit show"

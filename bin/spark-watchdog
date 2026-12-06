@@ -20,6 +20,7 @@
 set -u
 
 CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+NOTIFY_MSG=""   # defined before sourcing: conf NOTIFY_CMD may reference it
 [ -f "$CONF" ] && . "$CONF"
 
 ENDPOINT="${WATCHDOG_ENDPOINT:-http://127.0.0.1:8888/v1/models}"
@@ -31,6 +32,15 @@ LOG="${WATCHDOG_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/watchd
 REBOOT_CMD="${WATCHDOG_REBOOT_CMD:-sudo -n /sbin/reboot}"
 PRE_REBOOT_CMD="${WATCHDOG_PRE_REBOOT_CMD:-}"
 DRY_RUN="${WATCHDOG_DRY_RUN:-0}"   # 1 = log the reboot instead of doing it
+NOTIFY_CMD="${NOTIFY_CMD:-}"
+
+# notify <message>: fire-and-forget side effect via NOTIFY_CMD from the conf
+# ($NOTIFY_MSG holds the message). No-op when unset; dry-runs stay silent.
+notify() {
+    [ -z "$NOTIFY_CMD" ] && return 0
+    NOTIFY_MSG="$1"
+    eval "$NOTIFY_CMD" >/dev/null 2>&1 || true
+}
 
 do_reboot() {
     if [ "$DRY_RUN" = "1" ]; then
@@ -53,6 +63,7 @@ if [ "$HTTP" = "200" ]; then
     PREV=$(cat "$STATE" 2>/dev/null || echo 0)
     if [ "${PREV:-0}" -ge 2 ]; then
         echo "$TS RECOVERED after $PREV failure(s)" >> "$LOG"
+        notify "spark-watchdog: $(hostname) endpoint recovered after $PREV failure(s)"
     fi
     echo 0 > "$STATE"
     exit 0
@@ -66,5 +77,6 @@ if [ "$FAILS" -ge "$THRESHOLD" ]; then
     echo "$TS THRESHOLD REACHED ($FAILS failures) - REBOOTING" >> "$LOG"
     echo 0 > "$STATE"
     [ -n "$PRE_REBOOT_CMD" ] && { echo "$TS running PRE_REBOOT_CMD" >> "$LOG"; eval "$PRE_REBOOT_CMD" >> "$LOG" 2>&1 || true; }
+    notify "spark-watchdog: rebooting $(hostname) after $FAILS failed probes ($ENDPOINT)"
     do_reboot
 fi

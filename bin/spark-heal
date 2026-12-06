@@ -18,6 +18,7 @@
 set -u
 
 CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+NOTIFY_MSG=""   # defined before sourcing: conf NOTIFY_CMD may reference it
 [ -f "$CONF" ] && . "$CONF"
 
 ENDPOINT="${WATCHDOG_ENDPOINT:-http://127.0.0.1:8888/v1/models}"
@@ -26,6 +27,14 @@ WORKER_SSH="${HEAL_WORKER_SSH:-}"
 WORKER_CONTAINER="${HEAL_WORKER_CONTAINER:-}"
 LOG="${HEAL_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/heal.log}"
 LOCK="${HEAL_LOCK:-/tmp/spark-heal.lock}"
+NOTIFY_CMD="${NOTIFY_CMD:-}"
+
+# notify <message>: fire-and-forget via NOTIFY_CMD ($NOTIFY_MSG = message).
+notify() {
+    [ -z "$NOTIFY_CMD" ] && return 0
+    NOTIFY_MSG="$1"
+    eval "$NOTIFY_CMD" >/dev/null 2>&1 || true
+}
 
 exec 9>"$LOCK" || exit 1
 flock -n 9 || exit 0
@@ -49,4 +58,5 @@ if [ -z "$HEAL_CMD" ]; then
     exit 0
 fi
 
+notify "spark-heal: $(hostname) stack unhealthy (api_ok=$(api_ok && echo yes || echo no) worker_ok=$(worker_ok && echo yes || echo no)) - healing"
 eval "$HEAL_CMD" >> "$LOG" 2>&1

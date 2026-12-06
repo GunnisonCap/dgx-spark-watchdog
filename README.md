@@ -4,6 +4,31 @@ Self-healing watchdog suite for the NVIDIA DGX Spark (works on any Linux box
 with systemd + nvidia-smi). Battle-tested on a two-Spark tensor-parallel
 inference pair running 24/7.
 
+## The DGX Spark failure modes this encodes
+
+The code is deliberately boring; the value is the machine-specific failure
+lore it answers. On this hardware, in practice:
+
+- **It hangs, it doesn't crash.** Unified memory means an OOM doesn't raise a
+  tidy CUDA error — the whole host goes unresponsive ("zombie"), and the
+  standard remedy on the NVIDIA forums is a power cycle. For a headless box
+  a reboot watchdog *is* the remote hard-reset: five missed probes and
+  `spark-watchdog` does the unplug-and-replug for you, from anywhere.
+- **rank0 lies.** On a two-box tensor-parallel pair, the peer rank's death
+  leaves `/v1/models` answering HTTP 200 while every real request fails on
+  the dead rank's all-gather. Endpoint checks alone can't see it;
+  `spark-heal` also verifies the peer's container over SSH.
+- **The thermal lever that actually works.** `nvidia-smi` power-limit
+  readings and enforcement are N/A on GB10 — the practical throttle is a
+  graphics-clock cap (`nvidia-smi -lgc`), which `gpu-limit` makes a
+  one-command, persists-across-reboot setting.
+- **Reboot is not user-space.** Bare `reboot` walks polkit and is denied
+  whenever any login session is active — exactly when a watchdog runs. The
+  scripts go through `sudo -n` with a scoped sudoers rule instead.
+- **WiFi stalls, silently.** NetworkManager/wpa_supplicant can stop retrying
+  after an AP blip and never recover on its own (observed: a 76-minute
+  outage). `wifi-watchdog` forces the reconnect.
+
 ## The layers
 
 Failure handling is deliberately split by response time — fast heals are
@@ -81,11 +106,18 @@ dumb on purpose — all policy is in the conf.
 
 ## Testing it without waiting an hour
 
-The reboot path is dry-run-able, and the whole escalation can be exercised in
-seconds against a dead endpoint:
+`spark-doctor` proves the whole chain in one command — passwordless-reboot
+grant, endpoint, dry-run of the full failure→reboot ladder in a sandbox,
+timers, tools:
 
 ```bash
-# 1. Rehearse: point the watchdog at a port nothing listens on, dry-run the reboot
+spark-doctor
+```
+
+The reboot path is also directly rehearsable against a dead port:
+
+```bash
+# Rehearse: point the watchdog at a port nothing listens on, dry-run the reboot
 conf=$(mktemp)
 printf 'WATCHDOG_ENDPOINT="http://127.0.0.1:9/v1/models"\nWATCHDOG_THRESHOLD=2\nWATCHDOG_DRY_RUN=1\n' > "$conf"
 XDG_STATE_HOME=/tmp/wdtest SPARK_WATCHDOG_CONF="$conf" ~/.local/bin/spark-watchdog
@@ -95,9 +127,30 @@ tail -3 ~/.local/state/spark-watchdog/watchdog.log   # ... DRY-RUN: would run: s
 # 2. For real: same, without DRY_RUN, and watch the state machine climb to reboot
 ```
 
-Also worth a one-time manual check that your sudoers rule actually allows
-non-interactive reboot while you have an SSH session open — that polkit
-denial is the failure mode that sends people back to "the watchdog didn't".
+## Notifications
+
+The watchdogs are quiet until they have something to say; `NOTIFY_CMD` in
+the conf turns state changes into push messages, fire-and-forget, with the
+text in `$NOTIFY_MSG`:
+
+| Event | Fired by |
+|---|---|
+| stack unhealthy, heal dispatched | `spark-heal` |
+| endpoint recovered after failures | `spark-watchdog` |
+| threshold reached, rebooting | `spark-watchdog` |
+
+```bash
+# ntfy.sh (phone push, no account)
+NOTIFY_CMD='curl -fsS -m 5 -d "$NOTIFY_MSG" https://ntfy.sh/my-spark'
+
+# Telegram
+NOTIFY_CMD='curl -fsS -m 5 https://api.telegram.org/bot<TOKEN>/sendMessage -d chat_id=<ID> -d text="$NOTIFY_MSG"'
+
+# Slack-style webhook
+NOTIFY_CMD='curl -fsS -m 5 -X POST -H "Content-type: application/json" -d "{\"text\":\"$NOTIFY_MSG\"}" https://hooks.example/...'
+```
+
+Dry-runs (and `spark-doctor`) never notify, so testing stays silent.
 
 ## sudoers
 

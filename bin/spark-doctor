@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# spark-doctor — prove the whole watchdog chain works BEFORE you need it.
+#
+# Checks, in order:
+#   1. config present and loadable
+#   2. inference endpoint answers
+#   3. passwordless reboot grant really works non-interactively (the polkit
+#      trap: bare `reboot` is denied while any login session is active)
+#   4. the full failure -> threshold -> reboot ladder, dry-run, in a sandbox
+#   5. systemd timers enabled
+#   6. the tools the scripts shell out to exist
+#
+# Exit 0 only when nothing failed; warnings don't fail the run.
+set -u
+
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+
+ok=0; warn=0; bad=0
+p() { printf 'PASS  %s\n' "$*"; ok=$((ok+1)); }
+w() { printf 'WARN  %s\n' "$*"; warn=$((warn+1)); }
+f() { printf 'FAIL  %s\n' "$*"; bad=$((bad+1)); }
+info() { printf '      %s\n' "$*"; }
+
+echo "spark-doctor — $(hostname), $(date -u +%FT%TZ)"
+echo
+
+# 1. config
+if [ -f "$CONF" ]; then
+    # shellcheck disable=SC1090
+    . "$CONF"
+    p "config found and sourced ($CONF)"
+else
+    w "no config at $CONF — running on built-in defaults (install.sh copies the example there)"
+fi
+
+ENDPOINT="${WATCHDOG_ENDPOINT:-http://127.0.0.1:8888/v1/models}"
+REBOOT_CMD="${WATCHDOG_REBOOT_CMD:-sudo -n /sbin/reboot}"
+
+# 2. endpoint
+CODE=$(curl -fsS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 "$ENDPOINT" 2>/dev/null)
+if [ "$CODE" = "200" ]; then
+    p "endpoint answers: $ENDPOINT -> 200"
+else
+    f "endpoint $ENDPOINT -> ${CODE:-none} (watchdog would be counting failures right now)"
+fi
+
+# 3. passwordless reboot grant
+case "$REBOOT_CMD" in
+    sudo*)
+        RB="${REBOOT_CMD#sudo }"; RB="${RB#-n }"; RB="${RB%% *}"
+        if [ -n "$RB" ] && sudo -n -l "$RB" >/dev/null 2>&1; then
+            p "passwordless reboot grant OK (sudo -n -l $RB)"
+        else
+            f "no passwordless grant for $RB — the watchdog's reboot will die on the polkit prompt.
+      fix: install sudoers/spark-watchdog.conf.example (edit <user>), then: sudo visudo -cf /etc/sudoers.d/spark-watchdog"
+        fi
+        ;;
+    *) w "custom REBOOT_CMD '$REBOOT_CMD' — skipping the sudoers grant check" ;;
+esac
+
+# 4. dry-run escalation ladder in a sandbox
+SB=$(mktemp -d)
+if [ -x "$HERE/spark-watchdog" ]; then WD="$HERE/spark-watchdog"; else WD="$HOME/.local/bin/spark-watchdog"; fi
+if [ -x "$WD" ]; then
+    printf 'WATCHDOG_ENDPOINT="http://127.0.0.1:1/unreachable"\nWATCHDOG_THRESHOLD=2\nWATCHDOG_DRY_RUN=1\n' > "$SB/ladder.conf"
+    ladder=0
+    for _ in 1 2 3; do XDG_STATE_HOME="$SB/state" SPARK_WATCHDOG_CONF="$SB/ladder.conf" "$WD" || true; done
+    if grep -q 'DRY-RUN' "$SB/state/spark-watchdog/watchdog.log" 2>/dev/null; then
+        p "escalation ladder reaches the reboot step (dry-run, sandboxed)"
+    else
+        f "dry-run ladder did not reach the reboot step — see $SB/state/spark-watchdog/watchdog.log"
+    fi
+    rm -rf "$SB"
+else
+    w "spark-watchdog not found in $HERE or ~/.local/bin — run install.sh"
+fi
+
+# 5. timers
+for t in spark-watchdog.timer spark-heal.timer; do
+    st=$(systemctl --user is-enabled "$t" 2>/dev/null)
+    st="${st:-missing}"
+    if [ "$st" = "enabled" ]; then
+        p "$t enabled"
+    elif [ "$st" = "missing" ] || [ "$st" = "not-found" ]; then
+        w "$t not installed — install.sh creates and enables it"
+    else
+        w "$t is $st (expected enabled)"
+    fi
+done
+
+# 6. tools
+for tool in curl flock systemctl; do
+    command -v "$tool" >/dev/null 2>&1 && p "$tool present" || f "$tool missing"
+done
+if command -v nvidia-smi >/dev/null 2>&1; then
+    p "nvidia-smi present (GPU $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1))"
+else
+    w "nvidia-smi not found — gpu-limit and thermal-audit need it"
+fi
+GV=$(printf '%s' "${GPU_MAX_CLOCK_MHZ:-}" | tr -cd '0-9')
+if [ -n "$GV" ] && [ "$GV" -gt 0 ] 2>/dev/null; then
+    info "configured GPU clock cap: ${GV} MHz (gpu-limit show for live values)"
+fi
+[ -n "${HEAL_CMD:-}" ] && p "heal command configured" || w "HEAL_CMD empty — spark-heal can only observe, not repair"
+[ -n "${NOTIFY_CMD:-}" ] && p "notifications configured" || info "no NOTIFY_CMD — events land in the logs only"
+
+echo
+echo "summary: $ok passed, $warn warned, $bad failed"
+[ "$bad" -eq 0 ]
