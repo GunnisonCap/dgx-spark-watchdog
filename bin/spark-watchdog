@@ -30,13 +30,23 @@ STATE="$STATE_DIR/failures"
 LOG="${WATCHDOG_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/watchdog.log}"
 REBOOT_CMD="${WATCHDOG_REBOOT_CMD:-sudo -n /sbin/reboot}"
 PRE_REBOOT_CMD="${WATCHDOG_PRE_REBOOT_CMD:-}"
+DRY_RUN="${WATCHDOG_DRY_RUN:-0}"   # 1 = log the reboot instead of doing it
+
+do_reboot() {
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "$TS DRY-RUN: would run: $REBOOT_CMD" >> "$LOG"
+        return
+    fi
+    eval "$REBOOT_CMD"
+}
 
 mkdir -p "$STATE_DIR"
 
 exec 9>"$LOCK" || exit 1
 flock -n 9 || exit 0    # another instance is mid-run
 
-HTTP=$(curl -fsS -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 20 "$ENDPOINT" 2>/dev/null || echo 000)
+HTTP=$(curl -fsS -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 20 "$ENDPOINT" 2>/dev/null)
+HTTP="${HTTP:-000}"
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 if [ "$HTTP" = "200" ]; then
@@ -56,5 +66,5 @@ if [ "$FAILS" -ge "$THRESHOLD" ]; then
     echo "$TS THRESHOLD REACHED ($FAILS failures) - REBOOTING" >> "$LOG"
     echo 0 > "$STATE"
     [ -n "$PRE_REBOOT_CMD" ] && { echo "$TS running PRE_REBOOT_CMD" >> "$LOG"; eval "$PRE_REBOOT_CMD" >> "$LOG" 2>&1 || true; }
-    eval "$REBOOT_CMD"
+    do_reboot
 fi

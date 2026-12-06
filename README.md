@@ -79,6 +79,26 @@ endpoints, failure thresholds, reboot/preflight commands, peer-rank SSH
 check, WiFi connection name, thermal peer, clock cap. The systemd units are
 dumb on purpose — all policy is in the conf.
 
+## Testing it without waiting an hour
+
+The reboot path is dry-run-able, and the whole escalation can be exercised in
+seconds against a dead endpoint:
+
+```bash
+# 1. Rehearse: point the watchdog at a port nothing listens on, dry-run the reboot
+conf=$(mktemp)
+printf 'WATCHDOG_ENDPOINT="http://127.0.0.1:9/v1/models"\nWATCHDOG_THRESHOLD=2\nWATCHDOG_DRY_RUN=1\n' > "$conf"
+XDG_STATE_HOME=/tmp/wdtest SPARK_WATCHDOG_CONF="$conf" ~/.local/bin/spark-watchdog
+XDG_STATE_HOME=/tmp/wdtest SPARK_WATCHDOG_CONF="$conf" ~/.local/bin/spark-watchdog
+tail -3 ~/.local/state/spark-watchdog/watchdog.log   # ... DRY-RUN: would run: sudo -n /sbin/reboot
+
+# 2. For real: same, without DRY_RUN, and watch the state machine climb to reboot
+```
+
+Also worth a one-time manual check that your sudoers rule actually allows
+non-interactive reboot while you have an SSH session open — that polkit
+denial is the failure mode that sends people back to "the watchdog didn't".
+
 ## sudoers
 
 Two scoped NOPASSWD grants, see `sudoers/spark-watchdog.conf.example`:
