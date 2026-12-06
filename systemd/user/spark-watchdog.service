@@ -1,0 +1,12 @@
+# User units — install to ~/.config/systemd/user/ (see install.sh)
+# Watchdog: endpoint probe, reboot after N consecutive failures.
+
+[Unit]
+Description=Endpoint watchdog with reboot escalation (spark-watchdog)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/spark-watchdog
+
+[Install]
+WantedBy=default.target

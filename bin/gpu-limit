@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# gpu-limit — view/adjust the GPU max-clock cap used for power/heat headroom.
+#
+#   gpu-limit show          current + configured cap + max hardware clock
+#   gpu-limit set <MHz>     persist to the conf file AND apply now
+#   gpu-limit clear         reset to hardware default (-rgc), conf set to 0
+#   gpu-limit apply         apply the conf value (used by the boot unit)
+#
+# The cap is applied with `nvidia-smi -lgc 0,<MHz>` (locked graphics clock
+# range from 0 = floor to the cap). It survives until reset, and the
+# dgx-spark-power-limit.service system unit re-applies it at every boot, so
+# `set` once and it holds across restarts.
+#
+# Example: the DGX Spark's GPU clocks to 3003 MHz by default; capping at
+# 2200 shaves the power/temperature tail with little throughput cost.
+set -u
+
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+CONF_DIR="$(dirname "$CONF")"
+EXAMPLE="$(dirname "$(readlink -f "$0")")/../spark-watchdog.conf.example"
+
+get_conf_value() {
+    [ -f "$CONF" ] && sed -n 's/^GPU_MAX_CLOCK_MHZ=//p' "$CONF" | tail -1
+}
+
+set_conf_value() { # $1 = value
+    [ -f "$CONF" ] || { mkdir -p "$CONF_DIR"; cp "$EXAMPLE" "$CONF" 2>/dev/null || touch "$CONF"; }
+    if grep -q '^GPU_MAX_CLOCK_MHZ=' "$CONF"; then
+        sed -i "s/^GPU_MAX_CLOCK_MHZ=.*/GPU_MAX_CLOCK_MHZ=$1/" "$CONF"
+    else
+        echo "GPU_MAX_CLOCK_MHZ=$1" >> "$CONF"
+    fi
+}
+
+apply_cap() { # $1 = MHz (>0), empty/0 = clear
+    local out rc
+    if [ -n "${1:-}" ] && [ "$1" -gt 0 ] 2>/dev/null; then
+        out=$(nvidia-smi -lgc "0,$1" 2>&1); rc=$?
+    else
+        out=$(nvidia-smi -rgc 2>&1); rc=$?
+    fi
+    [ -n "$out" ] && echo "$out"
+    if [ "$rc" -ne 0 ]; then
+        echo "note: could not apply as $(id -un); persisted anyway." >&2
+        echo "      apply it now with: sudo nvidia-smi -lgc 0,$1  (or clear: sudo nvidia-smi -rgc)" >&2
+        echo "      or restart the boot unit: sudo systemctl restart dgx-spark-power-limit" >&2
+    fi
+    return "$rc"
+}
+
+case "${1:-show}" in
+    show)
+        echo "configured cap : $(get_conf_value || echo none) MHz (conf: $CONF)"
+        nvidia-smi --query-gpu=clocks.max.graphics,clocks.gr --format=csv
+        systemctl status dgx-spark-power-limit.service --no-pager -n 0 2>/dev/null | sed -n '1,3p' || true
+        ;;
+    set)
+        MHZ="${2:-}"
+        case "$MHZ" in
+            ''|*[!0-9]*) echo "usage: gpu-limit set <MHz>" >&2; exit 1 ;;
+        esac
+        MAX=$(nvidia-smi --query-gpu=clocks.max.graphics --format=csv,noheader,nounits | head -1 | tr -d ' ')
+        if [ "$MHZ" -gt "$MAX" ]; then
+            echo "$MHZ MHz exceeds hardware max $MAX MHz - clamping" >&2
+            MHZ="$MAX"
+        fi
+        set_conf_value "$MHZ"
+        apply_cap "$MHZ"
+        echo "cap set to ${MHZ} MHz (applied now; re-applied at boot by dgx-spark-power-limit.service)"
+        ;;
+    clear)
+        set_conf_value 0
+        apply_cap ""
+        echo "clock cap cleared (hardware default); conf set to 0"
+        ;;
+    apply)
+        apply_cap "$(get_conf_value)"
+        ;;
+    *)
+        sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+esac

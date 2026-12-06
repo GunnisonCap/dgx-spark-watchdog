@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# spark-heal — fast self-heal for the inference stack (no reboot).
+#
+# Run this MORE often than spark-watchdog (e.g. every 3 min vs 10). The
+# watchdog is the last resort (reboot after N failures); this heals in
+# minutes instead, and covers the failure the watchdog's endpoint probe
+# cannot see on a multi-GPU stack: the peer rank dies, rank0 alone still
+# answers /v1/models with HTTP 200, and every real request then fails on
+# the dead rank's all-gather/tensor-parallel collective.
+#
+# Healthy  -> exit 0, nothing printed.
+# Unhealthy-> log it and run HEAL_CMD, which must be IDEMPOTENT and ideally
+#             flock-guarded (a second instance while a slow model load is in
+#             progress should die quietly, not race it).
+#             With HEAL_CMD empty the script is observation-only: it logs.
+#
+# Config: /etc/spark-watchdog.conf or ~/.config/spark-watchdog.conf.
+set -u
+
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+[ -f "$CONF" ] && . "$CONF"
+
+ENDPOINT="${WATCHDOG_ENDPOINT:-http://127.0.0.1:8888/v1/models}"
+HEAL_CMD="${HEAL_CMD:-}"
+WORKER_SSH="${HEAL_WORKER_SSH:-}"
+WORKER_CONTAINER="${HEAL_WORKER_CONTAINER:-}"
+LOG="${HEAL_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/heal.log}"
+LOCK="${HEAL_LOCK:-/tmp/spark-heal.lock}"
+
+exec 9>"$LOCK" || exit 1
+flock -n 9 || exit 0
+
+api_ok() { curl -fsS -m 8 "$ENDPOINT" >/dev/null 2>&1; }
+
+worker_ok() {
+    [ -z "$WORKER_SSH" ] && return 0
+    ssh -o BatchMode=yes -o ConnectTimeout=8 "$WORKER_SSH" \
+        "docker ps --format '{{.Names}}' | grep -qx '$WORKER_CONTAINER'" >/dev/null 2>&1
+}
+
+if api_ok && worker_ok; then
+    exit 0
+fi
+
+TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+echo "$TS heal: api_ok=$(api_ok && echo yes || echo no) worker_ok=$(worker_ok && echo yes || echo no)" >> "$LOG"
+
+if [ -z "$HEAL_CMD" ]; then
+    exit 0
+fi
+
+eval "$HEAL_CMD" >> "$LOG" 2>&1

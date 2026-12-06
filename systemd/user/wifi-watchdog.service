@@ -1,0 +1,11 @@
+# User unit — install to ~/.config/systemd/user/ (see install.sh)
+
+[Unit]
+Description=WiFi self-heal probe (stalled-autoconnect recovery)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/wifi-watchdog
+
+[Install]
+WantedBy=default.target

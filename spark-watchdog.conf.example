@@ -1,0 +1,42 @@
+# spark-watchdog configuration
+# Install to ~/.config/spark-watchdog.conf (user units) — every bin/ script
+# sources it. Anything left unset falls back to the default shown.
+# This file is plain shell: KEY="value" lines only.
+
+# ---- Endpoint watchdog (spark-watchdog, reboot escalation) ----
+# URL that must answer HTTP 200 for the stack to count as healthy.
+#WATCHDOG_ENDPOINT="http://127.0.0.1:8888/v1/models"
+#WATCHDOG_THRESHOLD=5
+#WATCHDOG_LOG="$HOME/spark-watchdog.log"
+# Command that performs the reboot. sudo -n is required: bare `reboot` walks
+# polkit and is denied while any login session is active.
+#WATCHDOG_REBOOT_CMD="sudo -n /sbin/reboot"
+# Optional, runs right before the reboot (snapshot logs, dump diagnostics).
+#WATCHDOG_PRE_REBOOT_CMD=""
+# sudoers rule for the NetworkManager restart escalation in wifi-watchdog.
+#WATCHDOG_NM_RESTART_CMD="sudo -n systemctl restart NetworkManager"
+
+# ---- Fast self-heal (spark-heal, runs more often than the watchdog) ----
+# Idempotent command that (re)starts the inference stack. Empty = observe only.
+# Must tolerate being a no-op when the stack is already healthy/starting.
+#HEAL_CMD="$HOME/inference/start.sh"
+# Peer-rank check for multi-GPU (tensor-parallel) stacks: rank0 alone can
+# answer /v1/models with HTTP 200 while the other rank is dead, so probe the
+# peer's container list over SSH too. Leave both empty for single-box setups.
+#HEAL_WORKER_SSH="user@192.168.100.11"
+#HEAL_WORKER_CONTAINER="inference-rank1"
+#HEAL_LOG="$HOME/spark-heal.log"
+
+# ---- GPU clock limiter (gpu-limit; boot unit re-applies it) ----
+# Max graphics clock in MHz; 0 = hardware default. `gpu-limit set <MHz>` is
+# the friendly interface and edits this line for you.
+GPU_MAX_CLOCK_MHZ=2200
+
+# ---- WiFi watchdog ----
+#WIFI_IFACE="wlan0"
+#WIFI_CON="home-ssid"            # NetworkManager connection name (REQUIRED)
+#WIFI_PEER=""                    # optional, informational ping target
+
+# ---- Thermal ledger ----
+#THERMAL_LOG_DIR="$HOME/.local/state/spark-watchdog/thermal"
+#THERMAL_PEER=""                 # user@peer-host for the daily ledger mirror

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# thermal-audit — hash-chained temperature ledger.
+#
+# Appends one row per run: timestamp, GPU C, thermal-zone min/max C, and a
+# sha256 chain hash where row i = sha256(prev_hash|ts|gpu|min|max). The chain
+# is tamper-evident: editing any historical row breaks every hash after it,
+# and thermal-audit-verify reports the break point. Pair with
+# thermal-audit-sync to mirror the ledger to a peer box daily, so forging
+# history requires edits on both machines.
+#
+# Run every 5 min from thermal-audit.timer. Missing sensors skip gracefully.
+set -euo pipefail
+
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+[ -f "$CONF" ] && . "$CONF" || true
+
+LOG_DIR="${THERMAL_LOG_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/thermal}"
+mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/$(hostname)-$(date +%Y%m).csv"
+LOCK="$LOG_DIR/.lock"
+
+gpu=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -1)
+[ -n "${gpu:-}" ] || { echo "no nvidia-smi reading; skipping" >&2; exit 0; }
+
+minz=999; maxz=0
+for t in /sys/class/thermal/thermal_zone*/temp; do
+  [ -r "$t" ] || continue
+  v=$(($(cat "$t") / 1000))
+  (( v < minz )) && minz=$v
+  (( v > maxz )) && maxz=$v
+done
+[ "$minz" -le 999 ] || { echo "no thermal zones readable; skipping" >&2; exit 0; }
+
+ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+(
+  flock 9
+  if [ -s "$LOG" ]; then
+    prev=$(tail -n 1 "$LOG" | awk -F, '{print $NF}')
+  else
+    prev="GENESIS"
+    echo "timestamp,gpu_c,zone_min_c,zone_max_c,hash" > "$LOG"
+  fi
+  h=$(printf '%s|%s|%s|%s|%s' "$prev" "$ts" "$gpu" "$minz" "$maxz" | sha256sum | awk '{print $1}')
+  printf '%s,%s,%s,%s,%s\n' "$ts" "$gpu" "$minz" "$maxz" "$h" >> "$LOG"
+) 9>"$LOCK"

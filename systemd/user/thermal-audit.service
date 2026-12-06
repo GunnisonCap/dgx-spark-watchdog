@@ -1,0 +1,13 @@
+# User units — thermal ledger sample + daily peer mirror
+
+[Unit]
+Description=Thermal audit: hash-chained temperature ledger sample
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/thermal-audit
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

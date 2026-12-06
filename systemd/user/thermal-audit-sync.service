@@ -1,0 +1,12 @@
+# User units — thermal ledger sample + daily peer mirror
+
+[Unit]
+Description=Mirror the thermal ledger to the peer box
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/thermal-audit-sync
+Nice=19
+
+[Install]
+WantedBy=default.target

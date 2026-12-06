@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily cross-machine ledger mirror
+
+[Timer]
+OnCalendar=*-*-* 12:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

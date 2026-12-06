@@ -1,0 +1,14 @@
+# /etc/sudoers.d/spark-watchdog — install with:
+#   sudo install -m 440 spark-watchdog.conf.example-root /etc/sudoers.d/spark-watchdog
+#   sudo visudo -cf /etc/sudoers.d/spark-watchdog   # validate before relying on it
+#
+# Two NOPASSWD grants the suite needs, scoped as tightly as practical:
+#
+# 1. reboot escalation in spark-watchdog. bare `reboot` walks polkit and is
+#    DENIED while any login session is active; sudo -n bypasses that.
+<user> ALL=(root) NOPASSWD: /sbin/reboot, /usr/sbin/reboot, /sbin/shutdown, /usr/sbin/shutdown
+#
+# 2. NetworkManager restart, last-resort escalation in wifi-watchdog.
+<user> ALL=(root) NOPASSWD: /usr/bin/systemctl restart NetworkManager
+#
+# Replace <user> with the account the units run as.

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# spark-watchdog — endpoint watchdog with reboot escalation.
+#
+# Every run (drive it with a 10-min systemd timer): probe the inference
+# endpoint. Healthy -> reset the failure counter (and log a RECOVERED line if
+# the last stretch was failing). Unhealthy -> increment the counter; at N
+# consecutive failures, reboot the box.
+#
+# Design notes:
+#   - flock-guarded: overlapping runs are a no-op, so timer drift is harmless.
+#   - The reboot goes through sudo -n: bare `reboot` walks polkit and is DENIED
+#     whenever another login session is active ("Interactive authentication
+#     required"). A sudoers NOPASSWD rule for reboot is a prerequisite —
+#     see sudoers/spark-watchdog.conf.example.
+#   - WATCHDOG_PRE_REBOOT_CMD (optional) runs just before the reboot; use it
+#     to snapshot diagnostics somewhere that survives the restart.
+#
+# Config: /etc/spark-watchdog.conf or ~/.config/spark-watchdog.conf
+# (see spark-watchdog.conf.example in the repo root).
+set -u
+
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+[ -f "$CONF" ] && . "$CONF"
+
+ENDPOINT="${WATCHDOG_ENDPOINT:-http://127.0.0.1:8888/v1/models}"
+THRESHOLD="${WATCHDOG_THRESHOLD:-5}"
+LOCK=/tmp/spark-watchdog.lock
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog"
+STATE="$STATE_DIR/failures"
+LOG="${WATCHDOG_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/watchdog.log}"
+REBOOT_CMD="${WATCHDOG_REBOOT_CMD:-sudo -n /sbin/reboot}"
+PRE_REBOOT_CMD="${WATCHDOG_PRE_REBOOT_CMD:-}"
+
+mkdir -p "$STATE_DIR"
+
+exec 9>"$LOCK" || exit 1
+flock -n 9 || exit 0    # another instance is mid-run
+
+HTTP=$(curl -fsS -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 20 "$ENDPOINT" 2>/dev/null || echo 000)
+TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+if [ "$HTTP" = "200" ]; then
+    PREV=$(cat "$STATE" 2>/dev/null || echo 0)
+    if [ "${PREV:-0}" -ge 2 ]; then
+        echo "$TS RECOVERED after $PREV failure(s)" >> "$LOG"
+    fi
+    echo 0 > "$STATE"
+    exit 0
+fi
+
+FAILS=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
+echo "$FAILS" > "$STATE"
+echo "$TS fail #$FAILS (http=$HTTP)" >> "$LOG"
+
+if [ "$FAILS" -ge "$THRESHOLD" ]; then
+    echo "$TS THRESHOLD REACHED ($FAILS failures) - REBOOTING" >> "$LOG"
+    echo 0 > "$STATE"
+    [ -n "$PRE_REBOOT_CMD" ] && { echo "$TS running PRE_REBOOT_CMD" >> "$LOG"; eval "$PRE_REBOOT_CMD" >> "$LOG" 2>&1 || true; }
+    eval "$REBOOT_CMD"
+fi

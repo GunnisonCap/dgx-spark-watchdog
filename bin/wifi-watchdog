@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# wifi-watchdog — self-heal a stalled WiFi link.
+#
+# Root cause this exists for: NetworkManager/wpa_supplicant sometimes stops
+# retrying after the AP drops both clients ("Reject scan trigger" stall) and
+# never reconnects on its own — observed as a 76-minute outage. This forces
+# reconnect attempts the moment the AP returns.
+#
+#   Healthy (default gateway of $WIFI_IFACE answers ping) -> reset counter.
+#   Down: count consecutive failures.
+#     count >= 2  (~10 min at a 5-min cadence): `nmcli connection up $WIFI_CON`
+#     count >= 12 (~60 min): escalate to a NetworkManager restart via sudo -n
+#                           (needs the sudoers rule; see sudoers/ example)
+#   Peer reachability over the direct link is logged for the record only.
+#
+# Usage: wifi-watchdog.sh [PEER_IP]     (optional; informational)
+set -u
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+[ -f "$CONF" ] && . "$CONF"
+
+IFACE="${WIFI_IFACE:-wlan0}"
+CONN="${WIFI_CON:-}"
+LOCK=/tmp/wifi-watchdog.lock
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog"
+STATE="$STATE_DIR/wifi-failures"
+PEER="${1:-${WIFI_PEER:-}}"
+TAG=wifi-watchdog
+NM_RESTART_CMD="${WATCHDOG_NM_RESTART_CMD:-sudo -n systemctl restart NetworkManager}"
+
+[ -n "$CONN" ] || { echo "wifi-watchdog: set WIFI_CON in the conf file" >&2; exit 1; }
+mkdir -p "$STATE_DIR"
+exec 9>/tmp/wifi-watchdog.lock
+flock -n 9 || exit 0
+
+gw() { ip route show default dev "$IFACE" | awk '{print $3; exit}'; }
+
+GW=$(gw)
+if [ -n "$GW" ] && ping -c1 -W3 "$GW" >/dev/null 2>&1; then
+    echo 0 > "$STATE"
+    exit 0
+fi
+
+COUNT=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
+echo "$COUNT" > "$STATE"
+
+PEER_STATE="unknown"
+[ -n "$PEER" ] && { ping -c1 -W3 "$PEER" >/dev/null 2>&1 && PEER_STATE=reachable || PEER_STATE=unreachable; }
+
+logger -t "$TAG" "wifi down for ${COUNT} checks (gw=$GW peer=$PEER_STATE); attempting reconnect of $CONN"
+
+if [ "$COUNT" -ge 12 ]; then
+    logger -t "$TAG" "escalating: restarting NetworkManager after ${COUNT} failed checks"
+    eval "$NM_RESTART_CMD"
+    echo 1 > "$STATE"
+    exit 0
+fi
+
+if [ "$COUNT" -ge 2 ]; then
+    nmcli --wait 15 connection up "$CONN" >/dev/null 2>&1 \
+        || nmcli --wait 15 device connect "$IFACE" >/dev/null 2>&1
+    GW=$(gw)
+    if [ -n "$GW" ] && ping -c1 -W3 "$GW" >/dev/null 2>&1; then
+        logger -t "$TAG" "reconnect succeeded after ${COUNT} checks"
+        echo 0 > "$STATE"
+    fi
+fi

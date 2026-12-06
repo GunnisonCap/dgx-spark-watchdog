@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# thermal-audit-verify — recompute and check every ledger's hash chain.
+# Exit 0 = all chains intact; nonzero = at least one break (reported with ts).
+set -euo pipefail
+
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+[ -f "$CONF" ] && . "$CONF" || true
+LOG_DIR="${THERMAL_LOG_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/thermal}"
+
+python3 - "$LOG_DIR" <<'PY'
+import csv, glob, hashlib, os, sys
+
+log_dir = sys.argv[1]
+ok = True
+for f in sorted(glob.glob(os.path.join(log_dir, "*-2*.csv")) + glob.glob(os.path.join(log_dir, "mirror-*", "*-2*.csv"))):
+    rows = list(csv.DictReader(open(f)))
+    prev = "GENESIS"
+    for r in rows:
+        h = hashlib.sha256(
+            f"{prev}|{r['timestamp']}|{r['gpu_c']}|{r['zone_min_c']}|{r['zone_max_c']}".encode()
+        ).hexdigest()
+        if h != r["hash"]:
+            print(f"{os.path.relpath(f, log_dir)}: BREAK at {r['timestamp']}")
+            ok = False
+            break
+        prev = h
+    else:
+        n = len(rows)
+        span = f"{rows[0]['timestamp']} -> {rows[-1]['timestamp']}" if n else "empty"
+        print(f"{os.path.relpath(f, log_dir)}: OK, {n} rows, {span}")
+raise SystemExit(0 if ok else 1)
+PY

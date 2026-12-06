@@ -1,0 +1,17 @@
+# System unit — install to /etc/systemd/system/ (root; install.sh attempts
+# it via sudo). Re-applies the configured GPU clock cap at every boot, so a
+# `gpu-limit set <MHz>` persists across restarts.
+
+[Unit]
+Description=GPU clock cap from spark-watchdog.conf (power/heat headroom)
+After=nvidia-persistenced.service
+Requires=nvidia-persistenced.service
+
+[Service]
+Type=oneshot
+# Point this at the repo checkout, or copy bin/ to /usr/local/bin first.
+ExecStart=/usr/local/bin/gpu-limit apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

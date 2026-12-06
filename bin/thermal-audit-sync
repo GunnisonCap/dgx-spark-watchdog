@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# thermal-audit-sync — mirror the thermal ledger to a peer box (rsync).
+# Each machine holds a read-only-ish copy of the other's chain, so forging
+# history requires edits on both boxes. Daily via thermal-audit-sync.timer.
+set -euo pipefail
+
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+[ -f "$CONF" ] && . "$CONF" || true
+
+LOG_DIR="${THERMAL_LOG_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/thermal}"
+PEER="${THERMAL_PEER:-}"
+[ -n "$PEER" ] || { echo "thermal-audit-sync: set THERMAL_PEER=user@host in the conf" >&2; exit 1; }
+
+rsync -az --timeout=20 --exclude='mirror-*' --exclude='sync.log' \
+  "$LOG_DIR/" \
+  "${PEER}:$(basename "$LOG_DIR")/mirror-$(hostname -s)/" && \
+  echo "$(date -u +%FT%TZ) synced to ${PEER}" >> "$LOG_DIR/sync.log"

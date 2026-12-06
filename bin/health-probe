@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# health-probe — one-shot metrics snapshot for logging/alerting.
+# Emits key=value lines; identical output across runs means no change, so a
+# cron/agent consumer can diff-and-only-then-notify. Point WATCHDOG_ENDPOINT
+# at your inference server's health route.
+set -u
+CONF="${SPARK_WATCHDOG_CONF:-$HOME/.config/spark-watchdog.conf}"
+[ -f "$CONF" ] && . "$CONF"
+ENDPOINT="${WATCHDOG_ENDPOINT:-http://127.0.0.1:8888/v1/models}"
+
+echo "--- HEALTH CHECK $(date -u +%Y-%m-%dT%H:%M:%SZ) ---"
+echo "disk_pct=$(df / | awk 'NR==2 {print $5}' | tr -d '%')"
+echo "api_healthy=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 "$ENDPOINT" 2>/dev/null || echo '000')"
+echo "memory_pct=$(free | awk '/Mem:/ {printf "%.0f", $3/$2 * 100}')"
+echo "load_avg=$(uptime | awk -F'load average:' '{print $2}' | xargs)"
+echo "gpu_util=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader 2>/dev/null | head -1 || echo 'n/a')"
+echo "gpu_temp_c=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader 2>/dev/null | head -1 || echo 'n/a')"
+echo "containers_up=$(docker ps --format '{{.Names}}' 2>/dev/null | wc -l)"
+echo "--- END ---"

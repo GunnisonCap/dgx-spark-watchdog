@@ -1,0 +1,13 @@
+# User units — install to ~/.config/systemd/user/ (see install.sh)
+# Fast self-heal: restart the stack in minutes; the watchdog's reboot is the
+# last resort, not the first response.
+
+[Unit]
+Description=Inference-stack self-heal (no reboot; watchdog handles escalation)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/spark-heal
+
+[Install]
+WantedBy=default.target
