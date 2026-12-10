@@ -34,9 +34,25 @@ GPU_MAX_CLOCK_MHZ=2200
 
 # ---- WiFi watchdog ----
 #WIFI_IFACE="wlan0"
-#WIFI_CON="home-ssid"            # NetworkManager connection name (REQUIRED)
+#WIFI_CON="home-ssid"            # NetworkManager connection name. OPTIONAL:
+                                # empty = reconnect whatever profile the iface
+                                # last used, else `nmcli device connect` lets
+                                # NM pick (stale-SSID proof).
 #WIFI_PEER=""                    # optional, informational ping target
 
 # ---- Thermal ledger ----
 #THERMAL_LOG_DIR="$HOME/.local/state/spark-watchdog/thermal"
 #THERMAL_PEER=""                 # user@peer-host for the daily ledger mirror
+
+# ---- Memory-pressure guard (spark-watchdog, same run as the probe) ----
+# MemAvailable below WATCHDOG_MEM_CRIT_PCT % of MemTotal = one strike; the
+# first strike notifies, WATCHDOG_MEM_STRIKES consecutive strikes TERM the
+# largest hog (a pid surviving to a later strike gets KILL). Covers the gap
+# where the endpoint is green but userland is thrashing toward the
+# unified-memory zombie state.
+#WATCHDOG_MEM_CRIT_PCT=4
+#WATCHDOG_MEM_STRIKES=3
+#WATCHDOG_MEM_HOG_KILL=1         # 0 = notify only, never kill
+# Command printing pids the hog-kill must never touch (one per line), e.g.
+# the management service that has to survive to steer the recovery:
+#WATCHDOG_MEM_PROTECT_PIDS_CMD="systemctl --user show hermes-gateway -p MainPID --value"

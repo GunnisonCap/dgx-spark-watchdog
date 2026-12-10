@@ -34,12 +34,37 @@ PRE_REBOOT_CMD="${WATCHDOG_PRE_REBOOT_CMD:-}"
 DRY_RUN="${WATCHDOG_DRY_RUN:-0}"   # 1 = log the reboot instead of doing it
 NOTIFY_CMD="${NOTIFY_CMD:-}"
 
+# memory-pressure guard (same run as the probe; see README "memory thrash")
+MEM_CRIT_PCT="${WATCHDOG_MEM_CRIT_PCT:-4}"     # MemAvailable below this % of MemTotal = one strike
+MEM_STRIKES="${WATCHDOG_MEM_STRIKES:-3}"       # consecutive strikes before the hog-kill
+MEM_HOG_KILL="${WATCHDOG_MEM_HOG_KILL:-1}"     # 0 = notify only
+MEM_PROTECT_PIDS_CMD="${WATCHDOG_MEM_PROTECT_PIDS_CMD:-}"  # cmd printing never-kill pids
+
 # notify <message>: fire-and-forget side effect via NOTIFY_CMD from the conf
 # ($NOTIFY_MSG holds the message). No-op when unset; dry-runs stay silent.
 notify() {
     [ -z "$NOTIFY_CMD" ] && return 0
     NOTIFY_MSG="$1"
     eval "$NOTIFY_CMD" >/dev/null 2>&1 || true
+}
+
+# hog_candidate: largest-RSS user process worth killing. Excludes kernel
+# threads, core daemons, this watchdog's own tree, the engine's GPU compute
+# pids (killing a TP rank orphans the pair), and - via
+# WATCHDOG_MEM_PROTECT_PIDS_CMD - any pids the operator declares off-limits
+# (e.g. the management service that must survive to shepherd recovery).
+hog_candidate() {
+    local EXCL engpids protect
+    EXCL="$$ $(pgrep -f spark-watchdog 2>/dev/null | tr '\n' ' ')"
+    protect=$(eval "${MEM_PROTECT_PIDS_CMD:-true}" 2>/dev/null | tr '\n' ' ')
+    engpids=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | tr -d ' ' | tr '\n' ' ')
+    ps -u "$(id -u)" -o pid=,rss=,comm= --no-headers 2>/dev/null \
+      | awk -v excl="$EXCL ${protect:-0} ${engpids:-0}" '
+        BEGIN { n = split(excl, e, " "); for (i = 1; i <= n; i++) x[e[i]] = 1 }
+        ($1 in x) { next }
+        ($3 ~ /^(systemd|sd-pam|sshd|bash|dockerd|containerd|tailscaled|chronyd|cron|dbus-daemon|NetworkManager|wpa_supplicant|flock|tee|sed|awk|grep|pgrep|ps|systemctl|nvidia-smi|curl|logger|sudo|systemd-run)$/) { next }
+        ($2 + 0 > best) { best = $2 + 0; bp = $1 }
+        END { print bp }'
 }
 
 do_reboot() {
@@ -55,9 +80,46 @@ mkdir -p "$STATE_DIR"
 exec 9>"$LOCK" || exit 1
 flock -n 9 || exit 0    # another instance is mid-run
 
+TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+# ---- memory-pressure guard: the endpoint can be green while userland is
+# thrashing toward the unified-memory zombie; notify, then kill the hog.
+MEMTOTAL=$(awk '/^MemTotal/{print $2}' /proc/meminfo)
+MEMAVAIL=$(awk '/^MemAvailable/{print $2}' /proc/meminfo)
+AVAIL_PCT=$(( MEMAVAIL * 100 / MEMTOTAL ))
+MEMSTATE="$STATE_DIR/mem-strikes"
+MEMHOG="$STATE_DIR/mem-hog"
+
+if [ "${AVAIL_PCT:-100}" -ge "$MEM_CRIT_PCT" ]; then
+    PREVM=$(cat "$MEMSTATE" 2>/dev/null || echo 0)
+    if [ "${PREVM:-0}" -ge 1 ]; then
+        echo "$TS memory recovered (avail ${AVAIL_PCT}% after $PREVM strike(s))" >> "$LOG"
+        notify "memory recovered: avail ${AVAIL_PCT}% after $PREVM strike(s)"
+    fi
+    echo 0 > "$MEMSTATE"
+    rm -f "$MEMHOG"
+else
+    STRIKE=$(( $(cat "$MEMSTATE" 2>/dev/null || echo 0) + 1 ))
+    echo "$STRIKE" > "$MEMSTATE"
+    echo "$TS memory pressure: avail ${MEMAVAIL}kB (${AVAIL_PCT}%), strike $STRIKE" >> "$LOG"
+    [ "$STRIKE" -eq 1 ] && notify "memory critical: avail ${AVAIL_PCT}% (<${MEM_CRIT_PCT}%), strike 1"
+    if [ "$MEM_HOG_KILL" = "1" ] && [ "$STRIKE" -ge "$MEM_STRIKES" ]; then
+        HOG=$(hog_candidate)
+        if [ -n "${HOG:-}" ]; then
+            PREVHOG=$(cat "$MEMHOG" 2>/dev/null || echo 0)
+            SIG=-TERM
+            [ "${PREVHOG:-0}" = "$HOG" ] && SIG=-KILL   # same survivor as last strike: escalate
+            echo "$TS hog-kill $SIG pid $HOG ($(ps -o comm= -p "$HOG" 2>/dev/null))" >> "$LOG"
+            notify "memory still critical (strike $STRIKE): kill $SIG hog pid $HOG ($(ps -o comm= -p "$HOG" 2>/dev/null))"
+            kill "$SIG" "$HOG" 2>/dev/null || true
+            echo "$HOG" > "$MEMHOG"
+        fi
+    fi
+fi
+
+# ---- endpoint guard ----
 HTTP=$(curl -fsS -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 20 "$ENDPOINT" 2>/dev/null)
 HTTP="${HTTP:-000}"
-TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 if [ "$HTTP" = "200" ]; then
     PREV=$(cat "$STATE" 2>/dev/null || echo 0)

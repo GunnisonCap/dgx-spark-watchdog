@@ -27,7 +27,12 @@ PEER="${1:-${WIFI_PEER:-}}"
 TAG=wifi-watchdog
 NM_RESTART_CMD="${WATCHDOG_NM_RESTART_CMD:-sudo -n systemctl restart NetworkManager}"
 
-[ -n "$CONN" ] || { echo "wifi-watchdog: set WIFI_CON in the conf file" >&2; exit 1; }
+# WIFI_CON is optional: empty -> reconnect whatever profile the iface last
+# used; if even that is unknown, the `nmcli device connect` fallback below
+# lets NetworkManager pick the best autoconnect candidate. Stale-SSID proof:
+# a hardcoded name reconnects nothing once the box has moved to another AP
+# (2026-12-10 incident).
+[ -n "$CONN" ] || CONN=$(nmcli -g GENERAL.CONNECTION device show "$IFACE" 2>/dev/null | head -1)
 mkdir -p "$STATE_DIR"
 exec 9>/tmp/wifi-watchdog.lock
 flock -n 9 || exit 0

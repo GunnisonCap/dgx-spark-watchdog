@@ -27,7 +27,20 @@ lore it answers. On this hardware, in practice:
   scripts go through `sudo -n` with a scoped sudoers rule instead.
 - **WiFi stalls, silently.** NetworkManager/wpa_supplicant can stop retrying
   after an AP blip and never recover on its own (observed: a 76-minute
-  outage). `wifi-watchdog` forces the reconnect.
+  outage). `wifi-watchdog` forces the reconnect — and resolves the target
+  connection per run, because a hardcoded SSID reconnects nothing after the
+  box moves to a new AP (2026-12-10: stale name, watchdog flailing at a
+  profile the box no longer uses).
+- **Memory thrash precedes the zombie.** A heavy build beside the live
+  unified-memory pin leaves ~15-20G for userland; when that goes, the box
+  thrashes toward the unresponsive state for hours while the endpoint stays
+  HTTP 200 - every watchdog except a memory-aware one reports healthy. Worse,
+  the OOM killer eats the management layer first when it carries a higher
+  `oom_score_adj` than the build, leaving nothing alive to steer recovery
+  (2026-12-10: ~60 kills in 2h, gateway restart #18, then a manual power
+  cycle). `spark-watchdog` therefore carries a memory-pressure guard (notify,
+  then hog-kill, engine/management pids protected), and management units
+  should pin a LOW oom_score_adj — see `examples/hermes-oom-drop-in.conf`.
 
 ## The layers
 
