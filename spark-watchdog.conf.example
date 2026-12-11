@@ -6,6 +6,9 @@
 # ---- Endpoint watchdog (spark-watchdog, reboot escalation) ----
 # URL that must answer HTTP 200 for the stack to count as healthy.
 #WATCHDOG_ENDPOINT="http://127.0.0.1:8888/v1/models"
+# Served model name; when set, the endpoint guard also runs one greedy
+# 1-token completion per probe - HTTP 200 alone is liveness, not generation.
+#WATCHDOG_GEN_PROBE_MODEL="GLM-5.3-Flash-EXL3"
 #WATCHDOG_THRESHOLD=5
 #WATCHDOG_LOG="$HOME/spark-watchdog.log"
 # Command that performs the reboot. sudo -n is required: bare `reboot` walks

@@ -118,8 +118,26 @@ else
 fi
 
 # ---- endpoint guard ----
+# 2026-12-11 lesson: HTTP 200 on /v1/models is LIVENESS, not generation. A
+# TP pair answered models-lists for 16h with a wedged completion path while
+# every probe stayed green. A 200 must also survive one real greedy 1-token
+# completion; a stalled generation counts as an endpoint failure. The probe
+# model name is configurable because it must match the served model.
+GEN_PROBE_MODEL="${WATCHDOG_GEN_PROBE_MODEL:-}"
+gen_ok() {
+    [ -n "$GEN_PROBE_MODEL" ] || return 0   # no model configured: liveness-only
+    curl -fsS -o /dev/null -m 120 http://127.0.0.1:8888/v1/chat/completions \
+        -H 'Content-Type: application/json' \
+        -d "{\"model\":\"$GEN_PROBE_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"temperature\":0,\"max_tokens\":1,\"chat_template_kwargs\":{\"enable_thinking\":false}}" \
+        2>/dev/null
+}
+
 HTTP=$(curl -fsS -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 20 "$ENDPOINT" 2>/dev/null)
 HTTP="${HTTP:-000}"
+
+if [ "$HTTP" = "200" ] && ! gen_ok; then
+    HTTP="200-but-gen-stalled"
+fi
 
 if [ "$HTTP" = "200" ]; then
     PREV=$(cat "$STATE" 2>/dev/null || echo 0)

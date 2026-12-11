@@ -41,6 +41,20 @@ lore it answers. On this hardware, in practice:
   cycle). `spark-watchdog` therefore carries a memory-pressure guard (notify,
   then hog-kill, engine/management pids protected), and management units
   should pin a LOW oom_score_adj — see `examples/hermes-oom-drop-in.conf`.
+- **Liveness is not generation.** A TP pair can answer `/v1/models` with
+  HTTP 200 while the completion path is wedged — every probe stays green
+  and no guard ever fires (2026-12-11: 16h of zero served generations
+  after a green cutover, ended by a manual power cycle; the rank logs
+  froze at the smoke-pass with no error at all). The endpoint guard
+  therefore appends one real greedy 1-token chat completion to the
+  liveness check — set `WATCHDOG_GEN_PROBE_MODEL` to the served model to
+  enable it; unset keeps liveness-only behaviour.
+- **Pin client endpoints to loopback or the tailnet, never the LAN IP.**
+  The box roams APs and DHCP re-homes it, across subnets and across
+  towns; every client pinned to a home-LAN address dies silently at the
+  roam while loopback and tailnet addresses keep working (2026-12-11: a
+  wifi roam to a new subnet killed every `192.168.1.x` endpoint ref
+  mid-cutover and looked like an engine outage).
 
 ## The layers
 
