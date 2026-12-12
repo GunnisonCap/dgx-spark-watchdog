@@ -7,6 +7,8 @@
 #   3. passwordless reboot grant really works non-interactively (the polkit
 #      trap: bare `reboot` is denied while any login session is active)
 #   4. the full failure -> threshold -> reboot ladder, dry-run, in a sandbox
+#   4b. HEAL_CMD execed for real - a clean `bash -n` is not an exec rehearsal
+#      (2026-12-11: every syntax check green, every self-heal E_CONFIG anyway)
 #   5. systemd timers enabled
 #   6. the tools the scripts shell out to exist
 #
@@ -74,6 +76,27 @@ if [ -x "$WD" ]; then
     rm -rf "$SB"
 else
     w "spark-watchdog not found in $HERE or ~/.local/bin — run install.sh"
+fi
+
+# 4b. heal exec-chain rehearsal. A green bash -n is not an exec rehearsal: the
+# 2026-12-11 wedge had every syntax check pass while the recover path execed
+# `boot.sh start` against start scripts accepting bare|restart only - every
+# self-heal restart died with E_CONFIG and the reboot layer carried the whole
+# fuse (~45 min instead of ~10). HEAL_CMD is contractually idempotent, so it is
+# safe to run here; set SPARK_DOCTOR_NO_HEAL=1 to skip the real exec.
+if [ -n "${HEAL_CMD:-}" ]; then
+    if [ "${SPARK_DOCTOR_NO_HEAL:-0}" = "1" ]; then
+        info "heal rehearsal skipped (SPARK_DOCTOR_NO_HEAL=1)"
+    else
+        OUT=$(eval "$HEAL_CMD" 2>&1) && RC=0 || RC=$?
+        if [ "$RC" = "0" ]; then
+            p "heal exec-chain rehearsal: HEAL_CMD ran clean end to end"
+        else
+            f "HEAL_CMD exited $RC - the guard/boot/start verb contract is broken somewhere and every self-heal will fail while the endpoint still answers:
+      fix: walk the exact chain by hand (heal cmd -> boot script -> start script), align the accepted verbs, re-run spark-doctor
+      output tail: $(printf '%s' "$OUT" | tail -2)"
+        fi
+    fi
 fi
 
 # 5. timers

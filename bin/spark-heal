@@ -28,6 +28,11 @@ WORKER_CONTAINER="${HEAL_WORKER_CONTAINER:-}"
 LOG="${HEAL_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/spark-watchdog/heal.log}"
 LOCK="${HEAL_LOCK:-/tmp/spark-heal.lock}"
 NOTIFY_CMD="${NOTIFY_CMD:-}"
+# 2026-12-11: a wedge's in-engine cause was unrecorded because container stdout
+# died with the container. When set, the engine log tail is captured into the
+# heal log on every unhealthy pass BEFORE anything restarts the stack.
+#   HEAL_LOG_DUMP_CMD="docker logs --tail=400 my-engine"
+HEAL_LOG_DUMP_CMD="${HEAL_LOG_DUMP_CMD:-}"
 
 # notify <message>: fire-and-forget via NOTIFY_CMD ($NOTIFY_MSG = message).
 notify() {
@@ -53,6 +58,12 @@ fi
 
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 echo "$TS heal: api_ok=$(api_ok && echo yes || echo no) worker_ok=$(worker_ok && echo yes || echo no)" >> "$LOG"
+
+# snapshot the engine log before anything touches the stack (see note above)
+if [ -n "$HEAL_LOG_DUMP_CMD" ]; then
+    echo "$TS ---- engine log snapshot (pre-heal) ----" >> "$LOG"
+    eval "$HEAL_LOG_DUMP_CMD" >> "$LOG" 2>&1 || true
+fi
 
 if [ -z "$HEAL_CMD" ]; then
     exit 0

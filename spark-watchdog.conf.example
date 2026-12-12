@@ -6,23 +6,37 @@
 # ---- Endpoint watchdog (spark-watchdog, reboot escalation) ----
 # URL that must answer HTTP 200 for the stack to count as healthy.
 #WATCHDOG_ENDPOINT="http://127.0.0.1:8888/v1/models"
-# Served model name; when set, the endpoint guard also runs one greedy
-# 1-token completion per probe - HTTP 200 alone is liveness, not generation.
+# Served model name; when set, the endpoint guard also runs a real greedy
+# completion per probe - HTTP 200 alone is liveness, not generation.
 #WATCHDOG_GEN_PROBE_MODEL="GLM-5.3-Flash-EXL3"
+# Probe depth. A 1-token ping has a blind spot: pings kept passing while long
+# streams hung (2026-12-11 wedge). Raise TOKENS to ask for real generation,
+# STREAM=1 to exercise the streaming path explicitly, TIMEOUT to cap it.
+#WATCHDOG_GEN_PROBE_TOKENS=1
+#WATCHDOG_GEN_PROBE_STREAM=0
+#WATCHDOG_GEN_PROBE_TIMEOUT=120
 #WATCHDOG_THRESHOLD=5
 #WATCHDOG_LOG="$HOME/spark-watchdog.log"
 # Command that performs the reboot. sudo -n is required: bare `reboot` walks
 # polkit and is denied while any login session is active.
 #WATCHDOG_REBOOT_CMD="sudo -n /sbin/reboot"
 # Optional, runs right before the reboot (snapshot logs, dump diagnostics).
-#WATCHDOG_PRE_REBOOT_CMD=""
+# Output lands in watchdog.log, which survives the reboot - use it to capture
+# engine stdout, which dies with the container:
+#WATCHDOG_PRE_REBOOT_CMD="docker logs --tail=500 my-engine"
 # sudoers rule for the NetworkManager restart escalation in wifi-watchdog.
 #WATCHDOG_NM_RESTART_CMD="sudo -n systemctl restart NetworkManager"
 
 # ---- Fast self-heal (spark-heal, runs more often than the watchdog) ----
 # Idempotent command that (re)starts the inference stack. Empty = observe only.
 # Must tolerate being a no-op when the stack is already healthy/starting.
+# The verb chain guard -> boot -> start must stay in sync END TO END: rehearse
+# the real exec with `spark-doctor` (4b) - a clean `bash -n` has shipped
+# self-heals that E_CONFIG'd on every attempt (2026-12-11).
 #HEAL_CMD="$HOME/inference/start.sh"
+# Optional: engine log tail captured into the heal log on every unhealthy
+# pass, BEFORE anything restarts - container stdout dies with the container.
+#HEAL_LOG_DUMP_CMD="docker logs --tail=400 my-engine"
 # Peer-rank check for multi-GPU (tensor-parallel) stacks: rank0 alone can
 # answer /v1/models with HTTP 200 while the other rank is dead, so probe the
 # peer's container list over SSH too. Leave both empty for single-box setups.

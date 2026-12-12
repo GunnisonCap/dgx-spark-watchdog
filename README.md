@@ -46,9 +46,26 @@ lore it answers. On this hardware, in practice:
   and no guard ever fires (2026-12-11: 16h of zero served generations
   after a green cutover, ended by a manual power cycle; the rank logs
   froze at the smoke-pass with no error at all). The endpoint guard
-  therefore appends one real greedy 1-token chat completion to the
+  therefore appends one real greedy chat completion to the
   liveness check — set `WATCHDOG_GEN_PROBE_MODEL` to the served model to
-  enable it; unset keeps liveness-only behaviour.
+  enable it; unset keeps liveness-only behaviour. Mind the ping blind spot the
+  same outage exposed: 1-token probes kept passing while long streams hung, so
+  the probe's ask is tunable — `WATCHDOG_GEN_PROBE_TOKENS` for depth,
+  `WATCHDOG_GEN_PROBE_STREAM=1` to exercise the streaming path that wedged,
+  `WATCHDOG_GEN_PROBE_TIMEOUT` to bound it.
+- **Rehearse the exec chain, not the syntax.** Every self-heal restart that
+  night passed `bash -n` and still failed: the recover path execed
+  `boot.sh start` while the start scripts only accept bare or restart —
+  `E_CONFIG` on every attempt, invisible until the layer was needed.
+  `spark-doctor` therefore runs `HEAL_CMD` for real (check 4b; it is
+  contractually idempotent). Keep the guard/boot/start verb contracts
+  literally identical, and re-run `spark-doctor` after ANY change to the
+  chain.
+- **Engine stdout dies with the container.** The wedge's in-engine cause went
+  unrecorded because container stdout died with the container. Snapshot it
+  before anything restarts the stack: `HEAL_LOG_DUMP_CMD` (spark-heal, every
+  unhealthy pass) and `WATCHDOG_PRE_REBOOT_CMD` (watchdog, pre-reboot) both
+  land engine log tails in boot-surviving state/log files.
 - **Pin client endpoints to loopback or the tailnet, never the LAN IP.**
   The box roams APs and DHCP re-homes it, across subnets and across
   towns; every client pinned to a home-LAN address dies silently at the
@@ -78,6 +95,13 @@ checks the peer's container over SSH and restarts the stack in minutes.
 `spark-watchdog` is the hammer: N consecutive probe failures means the box
 itself is wedged, so it reboots. Its reboot goes through `sudo -n` because
 bare `reboot` walks polkit and is denied while any login session is active.
+
+Fuse math from the 2026-12-11 wedge: first generation-probe failure 00:42Z,
+reboot 01:26Z — ~45 minutes lost because the fast layer's exec chain was
+broken (see the exec-rehearsal lore above). With a working `spark-heal`/
+recover timer the same failure folds to ~10 minutes. That gap is the whole
+argument for the fast layer — and for rehearsing it with a real exec, not a
+syntax check.
 
 | Component | Cadence | What it does |
 |---|---|---|

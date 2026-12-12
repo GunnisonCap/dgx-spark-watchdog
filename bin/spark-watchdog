@@ -120,16 +120,29 @@ fi
 # ---- endpoint guard ----
 # 2026-12-11 lesson: HTTP 200 on /v1/models is LIVENESS, not generation. A
 # TP pair answered models-lists for 16h with a wedged completion path while
-# every probe stayed green. A 200 must also survive one real greedy 1-token
-# completion; a stalled generation counts as an endpoint failure. The probe
-# model name is configurable because it must match the served model.
+# every probe stayed green. A 200 must also survive one real greedy completion;
+# a stalled generation counts as an endpoint failure. The probe model name is
+# configurable because it must match the served model. Second lesson, same
+# outage: a 1-token ping has its own blind spot - pings kept passing while
+# LONG streams hung - so the token depth and the streaming path are tunable.
 GEN_PROBE_MODEL="${WATCHDOG_GEN_PROBE_MODEL:-}"
+GEN_PROBE_TOKENS="${WATCHDOG_GEN_PROBE_TOKENS:-1}"
+GEN_PROBE_STREAM="${WATCHDOG_GEN_PROBE_STREAM:-0}"
+GEN_PROBE_TIMEOUT="${WATCHDOG_GEN_PROBE_TIMEOUT:-120}"
 gen_ok() {
     [ -n "$GEN_PROBE_MODEL" ] || return 0   # no model configured: liveness-only
-    curl -fsS -o /dev/null -m 120 http://127.0.0.1:8888/v1/chat/completions \
+    STREAM=0; [ "$GEN_PROBE_STREAM" = "1" ] && STREAM=1
+    BODY="{\"model\":\"$GEN_PROBE_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"temperature\":0,\"max_tokens\":$GEN_PROBE_TOKENS,\"stream\":$STREAM,\"chat_template_kwargs\":{\"enable_thinking\":false}}"
+    OUT=$(mktemp) || return 1
+    curl -fsS -m "$GEN_PROBE_TIMEOUT" http://127.0.0.1:8888/v1/chat/completions \
         -H 'Content-Type: application/json' \
-        -d "{\"model\":\"$GEN_PROBE_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"temperature\":0,\"max_tokens\":1,\"chat_template_kwargs\":{\"enable_thinking\":false}}" \
-        2>/dev/null
+        -d "$BODY" >"$OUT" 2>/dev/null || { rm -f "$OUT"; return 1; }
+    # a 200 with no completed generation still counts as stalled: the final
+    # stream chunk / completed response carries a non-null finish_reason
+    grep -Eq '"finish_reason": ?"' "$OUT"
+    RC=$?
+    rm -f "$OUT"
+    return "$RC"
 }
 
 HTTP=$(curl -fsS -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 20 "$ENDPOINT" 2>/dev/null)
