@@ -126,6 +126,15 @@ fi
 # outage: a 1-token ping has its own blind spot - pings kept passing while
 # LONG streams hung - so the token depth and the streaming path are tunable.
 GEN_PROBE_MODEL="${WATCHDOG_GEN_PROBE_MODEL:-}"
+# 2026-12-26: unset model no longer degrades to liveness-only - derive it from
+# the live /v1/models list so stack swaps (e.g. GLM -> DeepSeek trial) never
+# 404 the probe into false positives. Explicit env still wins.
+if [ -z "$GEN_PROBE_MODEL" ]; then
+    GEN_PROBE_MODEL="$(curl -fsS -m 8 http://127.0.0.1:8888/v1/models 2>/dev/null \
+        | python3 -c 'import json,sys
+try: print(json.load(sys.stdin)["data"][0]["id"])
+except Exception: print("")' 2>/dev/null)"
+fi
 GEN_PROBE_TOKENS="${WATCHDOG_GEN_PROBE_TOKENS:-1}"
 GEN_PROBE_STREAM="${WATCHDOG_GEN_PROBE_STREAM:-0}"
 GEN_PROBE_TIMEOUT="${WATCHDOG_GEN_PROBE_TIMEOUT:-120}"
